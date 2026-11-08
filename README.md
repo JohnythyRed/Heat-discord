@@ -1,47 +1,56 @@
-# Heat – digitální verze pro mobil
+# Heat pro Discord
 
-Neoficiální fanouškovská digitalizace deskové hry **Heat: Pedal to the Metal** pro hru
-jednoho hráče proti botům (Legendy). Běží v prohlížeči, ovládání je stavěné na telefon.
+Verze hry Heat pro hraní více lidí (2–9 hráčů + boti, max. 12 aut) jako Discord Activity
+na našem serveru. Vychází z jednohráčové verze v repozitáři `Heat-game`, která zůstává beze změny.
 
-> Pouze pro osobní použití. Názvy, pravidla a herní data patří Days of Wonder.
-> Tratě a karty Legend jsou zatím vymyšlené – skutečná data je potřeba opsat z krabice.
+> Pouze pro soukromé použití na našem Discord serveru. Pravidla a název Heat patří Days of Wonder.
 
-## Spuštění
+## Jak to funguje
+
+- **Server** (`server/`) drží stav každé hry, míchá karty a vyhodnocuje tahy. Každý hráč dostane
+  jen svůj pohled (cizí karty a plány jsou skryté).
+- **Hra** (`src/`) je webová stránka, která běží v okně aktivity v Discordu a se serverem mluví přes WebSocket.
+- **Engine** (`src/engine/`) jsou herní pravidla, sdílená klientem i serverem. Boti jsou pevná
+  pravidla v kódu (žádná AI).
+
+### Pravidla hry více hráčů
+
+- Na každé rozhodnutí je **180 sekund**. Když vyprší, tah za hráče odehraje bot (jen ten jeden tah).
+- **Hlasování o náhradě**: každý hráč může jednou za hru navrhnout nahrazení jiného hráče botem
+  (třeba když mu spadl internet). Hlasují jen lidé a musí souhlasit všichni ostatní. Bot pak auto
+  převezme hned. Když se hráč vrátí, auto zase řídí sám.
+- Kdo se připojí během závodu, je divák.
+
+## Vývoj
 
 ```bash
 npm install
-npm run dev      # vývojový server (--host, takže jde otevřít i z telefonu ve stejné síti)
-npm test         # unit testy enginu
-npm run build    # produkční build do dist/
+npm test             # testy enginu i serveru
+npm run build        # sestaví hru (dist/) i server (dist-server/)
+npm run dev:server   # lokální server bez Discordu (DEV_AUTH=1) na http://localhost:8787
 ```
 
-Na GitHub Pages se nasazuje workflow `.github/workflows/pages.yml` při pushi do `main`
-(v nastavení repozitáře: Settings → Pages → Source: GitHub Actions).
+## Nastavení serveru (proměnné prostředí)
 
-## Struktura
+| Proměnná | Význam |
+|---|---|
+| `PORT` | Port serveru (výchozí 8787). |
+| `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` | Údaje aplikace z Discord Developer Portalu (tajné!). |
+| `ALLOWED_GUILD_ID` | ID našeho Discord serveru – jen jeho členové smí hrát. |
+| `DATA_DIR` | Kam se ukládají rozehrané hry (výchozí `data/`). |
+| `DEV_AUTH=1` | Jen pro testování: přihlášení bez Discordu. Nikdy ne na veřejném serveru. |
+| `ALLOW_SOLO=1` | Jen pro testování: závod jde spustit i s jedním hráčem. |
 
-- `src/engine/` – čistý herní engine bez UI (stav = JSON, seedovaný RNG)
-  - `types.ts` – datový model
-  - `data.ts` – tratě, karty Legend, obtížnosti (sem patří data z krabice)
-  - `engine.ts` – 9 kroků kola, zatáčky, spin out, slipstream, adrenalin, Legendy
-  - `engine.test.ts` – testy edge cases
-- `src/ui/` – vykreslení trati (SVG), styly
-- `src/main.ts` – obrazovky, ovládání, ukládání rozehrané hry do localStorage
+## Nasazení
+
+Server běží jako jeden Docker kontejner (`Dockerfile`), stačí ~200 MB RAM. Discord se na něj musí
+dostat přes veřejnou HTTPS adresu (zdarma např. Tailscale Funnel nebo Cloudflare Tunnel).
+Podrobný postup přibude s napojením na Discord.
 
 ## Stav
 
-Hotovo (MVP): základní pravidla se Starting Upgrades, 1 hráč vs 1–5 Legend (core boti),
-2 cvičné tratě, náhled rychlosti a ceny zatáček, automatické ukládání.
-
-Další kroky: skutečné tratě a karty Legend, Garáž (upgrady), Počasí, Šampionát,
-rozšíření Tunelové vidění a Kamenité cesty, chytřejší boti.
-
-## Formát trati
-
-```ts
-{
-  id: 'usa', name: 'USA', length: 56, laps: 2, heat: 6, stress: 3,
-  shape: [{ straight: 10 }, { turn: 90, spaces: 4 }, ...], // jen pro vykreslení
-  corners: [{ space: 11, limit: 5, legendDist: 4 }, ...],   // Corner Line je ZA polem `space`
-}
-```
+- [x] Engine pro více hráčů, limit tahu, hlasování, skryté karty
+- [x] Server: lobby, místnosti, znovupřipojení, ukládání rozehraných her
+- [ ] Hra v prohlížeči napojená na server (lobby, jména a avatary, odpočet, hlasování)
+- [ ] Šampionát pro více hráčů
+- [ ] Napojení na Discord (Embedded App SDK) a nasazení

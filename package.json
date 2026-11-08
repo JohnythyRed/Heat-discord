@@ -5,15 +5,24 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && npm run build:server",
     "preview": "vite preview --host",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "build:single": "npm run build && node scripts/build-artifact.mjs"
+    "build:single": "npm run build && node scripts/build-artifact.mjs",
+    "build:server": "esbuild server/index.ts --bundle --platform=node --format=esm --target=node22 --packages=external --outfile=dist-server/index.mjs",
+    "start": "node dist-server/index.mjs",
+    "dev:server": "npm run build:server && DEV_AUTH=1 ALLOW_SOLO=1 node dist-server/index.mjs"
   },
   "devDependencies": {
+    "@types/node": "^26.6.6",
+    "@types/ws": "^8.18.2",
+    "esbuild": "^0.28.2",
     "typescript": "~5.8.3",
     "vite": "^6.3.5",
     "vitest": "^3.2.4"
+  },
+  "dependencies": {
+    "ws": "^8.22.1"
   }
 }
