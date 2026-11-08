@@ -15,6 +15,12 @@ export const CAR_FILL: Record<CarColor, string> = {
   yellow: '#f5c518',
   black: '#2a2f36',
   white: '#eef1f4',
+  orange: '#ff8a1f',
+  purple: '#8e5bd8',
+  cyan: '#22c3d6',
+  pink: '#f06aa8',
+  lime: '#9ad62a',
+  brown: '#8a5a3c',
 };
 
 const CAR_TRIM: Record<CarColor, string> = {
@@ -24,6 +30,12 @@ const CAR_TRIM: Record<CarColor, string> = {
   yellow: '#1b1b1b',
   black: '#ff6d00',
   white: '#d32f2f',
+  orange: '#1b1b1b',
+  purple: '#ffd54f',
+  cyan: '#0d3b44',
+  pink: '#ffffff',
+  lime: '#1b1b1b',
+  brown: '#ffcc80',
 };
 
 interface CarSprite {

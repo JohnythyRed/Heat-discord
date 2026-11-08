@@ -145,7 +145,7 @@ describe('Garáž a speciální karty', () => {
   it('draft 3 karet nahradí startovní upgrady', () => {
     const s = createGame(settings({ garage: true }));
     expect(s.phase).toBe('draft');
-    for (let i = 0; i < 3; i++) expect(pickDraft(s, s.draft!.offer[1].id)).toBeUndefined();
+    for (let i = 0; i < 3; i++) expect(pickDraft(s, 0, s.drafts[0].offer[1].id)).toBeUndefined();
     expect(s.phase).toBe('plan');
     const p = humanCar(s).player!;
     const all = [...p.hand, ...p.deck];
@@ -350,7 +350,7 @@ describe('počasí, události a šampionát', () => {
       const pilots = s.cars.filter((c) => c.personality);
       expect(pilots.length).toBe(3);
       for (const c of pilots) expect(carSpecials(c).length).toBe(3);
-      for (let i = 0; i < 3; i++) pickDraft(s, s.draft!.offer[0].id);
+      for (let i = 0; i < 3; i++) pickDraft(s, 0, s.drafts[0].offer[0].id);
       let guard = 0;
       while (s.phase !== 'gameover' && guard++ < 30000) {
         if (s.phase === 'plan') {
@@ -567,7 +567,7 @@ describe('celý závod', () => {
         let guard = 0;
         while (s.phase !== 'gameover' && guard++ < 30000) {
           if (s.phase === 'draft') {
-            pickDraft(s, s.draft!.offer[0].id);
+            pickDraft(s, 0, s.drafts[0].offer[0].id);
           } else if (s.phase === 'plan') {
             const p = humanCar(s).player!;
             const opts = shiftOptions(p).filter((o) => o.allowed && o.cost === 0);

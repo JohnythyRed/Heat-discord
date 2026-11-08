@@ -45,6 +45,8 @@ export interface PlayerState {
   gear: Gear;
   /** Naplánovaný tah (kroky 1–2), čeká na vyhodnocení. */
   plan?: { gear: Gear; cardIds: number[]; cluttered: boolean };
+  /** V pohledu pro jiného hráče: počty skrytých karet (pole jsou pak prázdná). */
+  hidden?: { deck: number; hand: number; discard: number; play: number };
 }
 
 /** Povaha pilota (bot hrající s kartami). */
@@ -55,6 +57,10 @@ export interface Car {
   name: string;
   color: CarColor;
   isHuman: boolean;
+  /** Hráč, kterému auto patří (Discord ID). Jen u lidských aut. */
+  ownerId?: string;
+  /** Lidské auto řídí bot (hráč byl odhlasován / odpojil se), dokud se hráč nevrátí. */
+  autopilot?: boolean;
   /** Bot s kartami (pilot) a jeho povaha; Legendy ani hráč ji nemají. */
   personality?: Personality;
   /** Absolutní pozice (počet polí od startovní čáry, může přesáhnout délku kola). */
@@ -68,7 +74,22 @@ export interface Car {
   retired?: boolean;
 }
 
-export type CarColor = 'red' | 'blue' | 'green' | 'yellow' | 'black' | 'white';
+export type CarColor =
+  | 'red'
+  | 'blue'
+  | 'green'
+  | 'yellow'
+  | 'black'
+  | 'white'
+  | 'orange'
+  | 'purple'
+  | 'cyan'
+  | 'pink'
+  | 'lime'
+  | 'brown';
+
+/** Barvy, pro které jsou hodnoty na kartách Legend; ostatní barvy se z nich odvozují. */
+export type BaseColor = 'red' | 'blue' | 'green' | 'yellow' | 'black' | 'white';
 
 export interface Corner {
   /** Index pole, ZA kterým je Corner Line (auto na tomto poli zatáčku ještě neprojelo). */
@@ -117,7 +138,15 @@ export type EventType = 'startGear2' | 'hand8' | 'extraHeat' | 'sponsorEasy' | '
 export type BotType = 'legends' | 'pilots' | 'mix';
 
 /** Jedna karta balíčku Legend: pro každou barvu Top Speed a Diamond (0–3). */
-export type LegendCard = Record<CarColor, { speed: number; diamond: number }>;
+export type LegendCard = Record<BaseColor, { speed: number; diamond: number }>;
+
+/** Lidský hráč u stolu. */
+export interface PlayerInfo {
+  /** Stabilní ID hráče (Discord user ID, lokálně „local“). */
+  id: string;
+  name: string;
+  color: CarColor;
+}
 
 export interface Settings {
   trackId: string;
@@ -125,6 +154,8 @@ export interface Settings {
   /** Bonus k Top Speed Legend (obtížnost). */
   botBonus: number;
   playerColor: CarColor;
+  /** Lidští hráči (2–9). Bez nich hraje jeden lokální hráč barvou playerColor. */
+  players?: PlayerInfo[];
   seed: number;
   /** Garáž: místo startovních upgradů draft 3 speciálních karet. */
   garage: boolean;
@@ -141,6 +172,12 @@ export interface Carry {
   specials: Record<number, Card[]>;
   /** Pořadí na startovním roštu (id aut od pole position). */
   grid: number[];
+}
+
+export interface Vote {
+  initiator: number;
+  target: number;
+  yes: number[];
 }
 
 export interface TurnCtx {
@@ -183,7 +220,7 @@ export interface FxEvent {
 }
 
 export interface GameState {
-  version: 3;
+  version: 4;
   settings: Settings;
   track: Track;
   sectors: SectorType[];
@@ -193,7 +230,12 @@ export interface GameState {
   cars: Car[];
   round: number;
   phase: 'draft' | 'plan' | 'resolve' | 'gameover';
-  draft?: { pick: number; offer: Card[] };
+  /** Rozpracovaný výběr v Garáži podle id auta (jen lidská auta). */
+  drafts: Record<number, { pick: number; offer: Card[] }>;
+  /** Probíhající hlasování o nahrazení hráče botem. */
+  vote?: Vote;
+  /** Auta, jejichž hráči už své hlasování během hry použili. */
+  votesUsed: number[];
   turnOrder: number[];
   turnIdx: number;
   adrenalineIds: number[];

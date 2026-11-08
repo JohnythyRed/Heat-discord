@@ -1,12 +1,17 @@
 // Herní data: tratě (vlastní návrhy), speciality úseků, schopnosti karet, karty Legend.
 
-import type { AbilityType, CarColor, Corner, EventType, LegendCard, Personality, RaceLength, SectorType, Track, TrackDef, TrackSegment, WeatherType } from './types';
+import type { AbilityType, BaseColor, CarColor, Corner, EventType, LegendCard, Personality, RaceLength, SectorType, Track, TrackDef, TrackSegment, WeatherType } from './types';
 
 export const HAND_SIZE = 7;
 export const DEFAULT_LEGEND_DIST = 4;
 export const LAPS = 3;
 
-export const COLORS: CarColor[] = ['red', 'blue', 'green', 'yellow', 'black', 'white'];
+/** Max. počet aut v závodě (lidé + boti). */
+export const MAX_CARS = 12;
+export const MAX_PLAYERS = 9;
+
+export const COLORS: CarColor[] = ['red', 'blue', 'green', 'yellow', 'black', 'white', 'orange', 'purple', 'cyan', 'pink', 'lime', 'brown'];
+const BASE_COLORS: BaseColor[] = ['red', 'blue', 'green', 'yellow', 'black', 'white'];
 
 export const COLOR_NAMES: Record<CarColor, string> = {
   red: 'Červený',
@@ -15,6 +20,12 @@ export const COLOR_NAMES: Record<CarColor, string> = {
   yellow: 'Žlutý',
   black: 'Černý',
   white: 'Bílý',
+  orange: 'Oranžový',
+  purple: 'Fialový',
+  cyan: 'Tyrkysový',
+  pink: 'Růžový',
+  lime: 'Limetkový',
+  brown: 'Hnědý',
 };
 
 // Kladný úhel = zatáčka doprava (na obrazovce). Součet úhlů musí být 360°.
@@ -416,6 +427,15 @@ export const LEGEND_CARDS: LegendCard[] = [
   L([12, 14, 15, 10, 12, 13], [3, 0, 1, 2, 2, 1]),
   L([13, 12, 11, 13, 14, 12], [0, 2, 2, 3, 1, 2]),
 ];
+
+/** Hodnoty karty Legend pro barvu; barvy navíc si půjčí hodnoty jiné barvy s posunutým diamantem. */
+export function legendStats(card: LegendCard, color: CarColor): { speed: number; diamond: number } {
+  const i = BASE_COLORS.indexOf(color as BaseColor);
+  if (i >= 0) return card[color as BaseColor];
+  const extra = COLORS.indexOf(color) - BASE_COLORS.length;
+  const base = card[BASE_COLORS[(extra + 3) % BASE_COLORS.length]];
+  return { speed: base.speed, diamond: (base.diamond + 1 + (extra % 2)) % 4 };
+}
 
 export const DIFFICULTIES = [
   { bonus: -1, label: 'Lehká' },

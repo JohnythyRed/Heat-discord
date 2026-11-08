@@ -2,7 +2,7 @@
 // speciality úseků, počasí, události šampionátu, speciální a sponzorské karty, Garáž.
 // Stav se mutuje na místě; UI po každé akci překreslí a uloží stav.
 
-import { aiDiscard, aiDraftPick, aiPlan, aiReact } from './ai';
+import { botDiscard, botDraftPick, botPlan, botReact } from './bot';
 import {
   ABILITY_INFO,
   ABILITY_TYPES,
@@ -11,6 +11,9 @@ import {
   DEFAULT_LEGEND_DIST,
   HAND_SIZE,
   LEGEND_CARDS,
+  legendStats,
+  MAX_CARS,
+  MAX_PLAYERS,
   PERSONALITY_INFO,
   SECTOR_TYPES,
   WEATHER_INFO,
@@ -52,7 +55,7 @@ export interface CardCtx {
 export function createGame(settings: Settings, carry?: Carry): GameState {
   const track = getTrack(settings.trackId, settings.length ?? 'short');
   const state: GameState = {
-    version: 3,
+    version: 4,
     settings,
     track,
     sectors: [],
@@ -67,6 +70,8 @@ export function createGame(settings: Settings, carry?: Carry): GameState {
     legendsDeck: [],
     legendsDiscard: [],
     results: [],
+    drafts: {},
+    votesUsed: [],
     rng: settings.seed | 0,
     nextCardId: 1,
     log: [],
@@ -86,17 +91,23 @@ export function createGame(settings: Settings, carry?: Carry): GameState {
     for (const i of shuffle(state, [...Array(n).keys()]).slice(0, k)) state.sectors[i] = 'weather';
   }
 
-  const botColors = COLORS.filter((c) => c !== settings.playerColor);
+  // Lidská auta (id 0..n-1) a za nimi boti, celkem nejvýš MAX_CARS.
+  const players = settings.players?.length
+    ? settings.players.slice(0, MAX_PLAYERS)
+    : [{ id: 'local', name: 'Ty', color: settings.playerColor }];
+  const cars: Car[] = players.map((pl, id) => ({ id, name: pl.name, color: pl.color, isHuman: true, ownerId: pl.id, pos: 0, spot: 0 }));
+  const botColors = COLORS.filter((c) => !players.some((pl) => pl.color === c));
   const botType = settings.botType ?? 'legends';
   const persona = shuffle(state, [...PERSONALITIES]);
-  const cars: Car[] = [{ id: 0, name: 'Ty', color: settings.playerColor, isHuman: true, pos: 0, spot: 0 }];
-  for (let i = 0; i < settings.bots; i++) {
+  const bots = Math.max(0, Math.min(settings.bots, MAX_CARS - cars.length, botColors.length));
+  for (let i = 0; i < bots; i++) {
     const color = botColors[i];
+    const id = cars.length;
     const pilot = botType === 'pilots' || (botType === 'mix' && i % 2 === 0);
     if (pilot) {
       const personality = persona[i % persona.length];
-      cars.push({ id: i + 1, name: `${COLOR_NAMES[color]} (${PERSONALITY_INFO[personality].name})`, color, isHuman: false, personality, pos: 0, spot: 0 });
-    } else cars.push({ id: i + 1, name: `Legenda ${COLOR_NAMES[color]}`, color, isHuman: false, pos: 0, spot: 0 });
+      cars.push({ id, name: `Bot ${COLOR_NAMES[color]} (${PERSONALITY_INFO[personality].name})`, color, isHuman: false, personality, pos: 0, spot: 0 });
+    } else cars.push({ id, name: `Legenda ${COLOR_NAMES[color]}`, color, isHuman: false, pos: 0, spot: 0 });
   }
   state.cars = cars;
   for (const car of cars) {
@@ -116,13 +127,13 @@ export function createGame(settings: Settings, carry?: Carry): GameState {
   if (state.weather) log(state, `Počasí: ${WEATHER_INFO[state.weather].name} (${WEATHER_INFO[state.weather].start}).`);
 
   if (settings.garage && !carry) {
-    // Boti si vyberou hned, hráč v Garáži.
+    // Boti si vyberou hned, každý hráč ve své Garáži (všichni najednou).
     for (const car of cars) {
       if (!car.personality) continue;
-      for (let i = 0; i < DRAFT_PICKS; i++) car.player!.deck.push(aiDraftPick(makeOffer(state)));
+      for (let i = 0; i < DRAFT_PICKS; i++) car.player!.deck.push(botDraftPick(makeOffer(state)));
     }
+    for (const car of cars) if (car.isHuman) state.drafts[car.id] = { pick: 1, offer: makeOffer(state) };
     state.phase = 'draft';
-    state.draft = { pick: 1, offer: makeOffer(state) };
   } else startRace(state);
   return state;
 }
@@ -224,17 +235,16 @@ export function makeOffer(ctx: CardCtx): Card[] {
   return Array.from({ length: DRAFT_OFFER }, () => generateSpecial(ctx));
 }
 
-export function pickDraft(state: GameState, cardId: number): string | undefined {
-  const d = state.draft;
-  const p = humanCar(state).player!;
+export function pickDraft(state: GameState, carId: number, cardId: number): string | undefined {
+  const d = state.drafts[carId];
+  const car = state.cars[carId];
   const card = d?.offer.find((c) => c.id === cardId);
-  if (state.phase !== 'draft' || !d || !card) return 'Teď nelze vybírat.';
-  p.deck.push(card);
-  log(state, `Garáž: bereš kartu ${cardName(card)}.`, 'good', 0);
-  if (d.pick >= DRAFT_PICKS) {
-    state.draft = undefined;
-    startRace(state);
-  } else state.draft = { pick: d.pick + 1, offer: makeOffer(state) };
+  if (state.phase !== 'draft' || !d || !card || !car?.player) return 'Teď nelze vybírat.';
+  car.player.deck.push(card);
+  say(state, car, `Garáž: ${you(state, car) ? 'bereš' : 'bere'} kartu ${cardName(card)}.`, 'good');
+  if (d.pick >= DRAFT_PICKS) delete state.drafts[carId];
+  else state.drafts[carId] = { pick: d.pick + 1, offer: makeOffer(state) };
+  if (Object.keys(state.drafts).length === 0) startRace(state);
   return undefined;
 }
 
@@ -448,9 +458,15 @@ function log(state: GameState, text: string, kind?: LogEntry['kind'], carId?: nu
   if (state.log.length > 400) state.log.splice(0, state.log.length - 400);
 }
 
-/** Záznam tahu auta: u botů s předponou jména. */
+/** Je to „tvoje“ auto v lokální hře jednoho hráče? (Jinak se píše ve třetí osobě se jménem.) */
+function you(state: GameState, car: Car): boolean {
+  return car.isHuman && state.cars.filter((c) => c.isHuman).length === 1;
+}
+
+/** Záznam tahu auta: u ostatních aut s předponou jména. */
 function say(state: GameState, car: Car, text: string, kind?: LogEntry['kind']) {
-  log(state, car.isHuman ? text : `${car.name}: ${text}`, car.isHuman ? kind : kind === 'bad' ? 'bad' : undefined, car.id);
+  const mine = you(state, car);
+  log(state, mine ? text : `${car.name}: ${text}`, car.isHuman ? kind : kind === 'bad' ? 'bad' : undefined, car.id);
 }
 
 function fx(state: GameState, type: FxEvent['type'], carId: number, value?: number) {
@@ -468,10 +484,10 @@ function beginRound(state: GameState) {
   state.adrenalineIds = state.round === 1 ? [] : state.turnOrder.slice(-n);
   for (const c of activeCars(state)) if (c.player) c.player.plan = undefined;
   state.phase = 'plan';
-  // Piloti plánují hned (tajně, stejně jako hráč).
+  // Boti (a auta na autopilotu) plánují hned, tajně stejně jako hráči.
   for (const c of activeCars(state)) {
-    if (!c.personality) continue;
-    const plan = aiPlan(state, c);
+    if (!c.player || !botControlled(c)) continue;
+    const plan = botPlan(state, c);
     submitPlan(state, c.id, plan.gear, plan.cardIds);
   }
   if (activeCars(state).every((c) => !c.player || c.player.plan)) {
@@ -515,7 +531,7 @@ export function submitPlan(state: GameState, carId: number, gear: Gear, cardIds:
   }
 
   if (opt.cost) payHeat(p, opt.cost);
-  if (gear !== p.gear && car.isHuman) log(state, `Řadíš ${p.gear} → ${gear}${opt.cost ? ' (1 Heat)' : ''}.`, 'info', carId);
+  if (gear !== p.gear && you(state, car)) log(state, `Řadíš ${p.gear} → ${gear}${opt.cost ? ' (1 Heat)' : ''}.`, 'info', carId);
   p.gear = gear;
   const toPlay = cards as Card[];
   if (cluttered) {
@@ -526,7 +542,7 @@ export function submitPlan(state: GameState, carId: number, gear: Gear, cardIds:
   p.play = toPlay;
   p.plan = { gear, cardIds: toPlay.map((c) => c.id), cluttered };
 
-  if (car.isHuman && activeCars(state).every((c) => !c.player || c.player.plan)) {
+  if (activeCars(state).every((c) => !c.player || c.player.plan)) {
     state.phase = 'resolve';
     state.turnIdx = 0;
   }
@@ -551,7 +567,7 @@ export function advance(state: GameState): boolean {
   }
   if (car.player) {
     startCardTurn(state, car);
-    if (car.personality) runBot(state, car);
+    if (botControlled(car)) runBot(state, car);
   } else {
     legendTurn(state, car);
     state.turnIdx++;
@@ -562,8 +578,8 @@ export function advance(state: GameState): boolean {
 /** Celý tah pilota: rozhodnutí v React a Discard dělá AI. */
 function runBot(state: GameState, car: Car) {
   for (let guard = 0; guard < 50 && state.turn?.carId === car.id; guard++) {
-    if (state.pending?.type === 'react') aiReact(state, car);
-    else if (state.pending?.type === 'discard') discardCards(state, aiDiscard(state, car));
+    if (state.pending?.type === 'react') botReact(state, car);
+    else if (state.pending?.type === 'discard') discardCards(state, botDiscard(state, car));
     else continueTurn(state);
   }
 }
@@ -672,7 +688,7 @@ function startCardTurn(state: GameState, car: Car) {
   t.accel = sumAbility(played, 'accelerate') * p.play.length;
   t.salvageLeft = sumAbility(played, 'salvage');
   moveBy(state, car, speed);
-  say(state, car, `${car.isHuman ? 'Odhaluješ' : 'odhaluje'} ${parts.join(' · ')} = rychlost ${speed}.`, 'info');
+  say(state, car, `${you(state, car) ? 'Odhaluješ' : 'odhaluje'} ${parts.join(' · ')} = rychlost ${speed}.`, 'info');
 
   // Krok 5: schopnosti, které nikdy neuškodí, se uplatní samy.
   const w = weatherAt(state, car.pos);
@@ -786,7 +802,7 @@ function continueTurn(state: GameState) {
         break;
       case 'discard':
         if (sectorAt(state, car.pos) === 'tunnel' && car.finishedRound === undefined) {
-          if (car.isHuman && p.hand.some(isDiscardable)) say(state, car, 'Tunel: odhazovat nelze.', 'warn');
+          if (!botControlled(car) && p.hand.some(isDiscardable)) say(state, car, 'Tunel: odhazovat nelze.', 'warn');
         } else if (p.hand.some(isDiscardable)) {
           state.pending = { type: 'discard', carId: car.id };
           return;
@@ -907,7 +923,7 @@ export function discardCards(state: GameState, cardIds: number[]): string | unde
   if (cards.some((c) => !isDiscardable(c))) return 'Stress ani Heat odhodit nelze.';
   p.hand = p.hand.filter((c) => !cards.includes(c));
   for (const c of cards) toDiscard(p, c);
-  if (cards.length && car.isHuman) log(state, `Odhazuješ ${cards.length} ${cards.length === 1 ? 'kartu' : 'karty'}.`, 'info', t.carId);
+  if (cards.length && you(state, car)) log(state, `Odhazuješ ${cards.length} ${cards.length === 1 ? 'kartu' : 'karty'}.`, 'info', t.carId);
   state.pending = undefined;
   t.step = 'done';
   return;
@@ -945,7 +961,7 @@ function checkCorners(state: GameState, car: Car) {
     const limit = effectiveLimit(state, c.idx) + t.limitBonus;
     const over = t.speed - limit;
     if (over <= 0) {
-      if (car.isHuman) log(state, `Zatáčka (limit ${limit}) v pohodě.`, 'good', car.id);
+      if (you(state, car)) log(state, `Zatáčka (limit ${limit}) v pohodě.`, 'good', car.id);
     } else if (p.engine.length >= over) {
       payHeat(p, over);
       say(state, car, `Zatáčka (limit ${limit}): ${over} Heat.`, 'warn');
@@ -986,7 +1002,7 @@ function legendTurn(state: GameState, car: Car) {
     state.legendCard = state.legendsDeck.pop()!;
     state.legendsDiscard.push(state.legendCard);
   }
-  const card = LEGEND_CARDS[state.legendCard][car.color];
+  const card = legendStats(LEGEND_CARDS[state.legendCard], car.color);
   const top = card.speed + state.settings.botBonus;
   const dia = card.diamond;
   const from = car.pos;
@@ -1010,8 +1026,108 @@ function legendTurn(state: GameState, car: Car) {
 
 // ---------- Ostatní ----------
 
-export function humanCar(state: GameState): Car {
-  return state.cars.find((c) => c.isHuman)!;
+/** Lidské auto hráče (v lokální hře jediné lidské auto). */
+export function humanCar(state: GameState, ownerId?: string): Car {
+  return state.cars.find((c) => c.isHuman && (ownerId === undefined || c.ownerId === ownerId))!;
+}
+
+/** Auto řídí bot: auta botů a lidská auta na autopilotu. */
+export function botControlled(car: Car): boolean {
+  return !car.isHuman || !!car.autopilot;
+}
+
+// ---------- Hra více hráčů: čekání, limit tahu, hlasování ----------
+
+/** Na která auta (lidská, bez autopilotu) se právě čeká. */
+export function waitingFor(state: GameState): number[] {
+  if (state.phase === 'draft') return Object.keys(state.drafts).map(Number);
+  if (state.phase === 'plan') return activeCars(state).filter((c) => c.player && !c.player.plan).map((c) => c.id);
+  if (state.phase === 'resolve' && state.pending) return [state.pending.carId];
+  return [];
+}
+
+/**
+ * Za auto rozhodne bot – jen to jedno rozhodnutí, na které se čeká (vypršel limit tahu).
+ * Vrací true, pokud bylo co rozhodnout.
+ */
+export function autoAct(state: GameState, carId: number): boolean {
+  const car = state.cars[carId];
+  if (!car?.player || !waitingFor(state).includes(carId)) return false;
+  const persona = car.personality;
+  car.personality ??= 'tactician';
+  try {
+    if (state.phase === 'draft') {
+      while (state.drafts[carId]) pickDraft(state, carId, botDraftPick(state.drafts[carId].offer).id);
+    } else if (state.phase === 'plan') {
+      const plan = botPlan(state, car);
+      submitPlan(state, carId, plan.gear, plan.cardIds);
+    } else if (state.pending?.type === 'react') {
+      // Celý zbytek tahu (React i Discard) dohraje bot.
+      runBot(state, car);
+    } else if (state.pending?.type === 'discard') {
+      discardCards(state, botDiscard(state, car));
+    }
+  } finally {
+    car.personality = persona;
+  }
+  return true;
+}
+
+/** Zapne/vypne autopilota lidského auta. Když se na auto zrovna čeká, bot hned rozhodne. */
+export function setAutopilot(state: GameState, carId: number, on: boolean) {
+  const car = state.cars[carId];
+  if (!car?.isHuman || !!car.autopilot === on) return;
+  car.autopilot = on;
+  log(state, on ? `${car.name}: auto převzal bot.` : `${car.name} je zpět a řídí sám.`, on ? 'warn' : 'good', carId);
+  if (on) while (autoAct(state, carId)) {
+    /* bot dohraje vše, na co se u tohoto auta čeká */
+  }
+}
+
+/** Kdo hlasuje o nahrazení: lidé (bez autopilotu) kromě toho, o kom se hlasuje. */
+export function voters(state: GameState, target: number): number[] {
+  return state.cars.filter((c) => c.isHuman && !c.autopilot && c.id !== target).map((c) => c.id);
+}
+
+/** Zahájí hlasování o nahrazení hráče botem. Každý hráč může hlasování zahájit jednou za hru. */
+export function startVote(state: GameState, initiator: number, target: number): string | undefined {
+  const a = state.cars[initiator];
+  const t = state.cars[target];
+  if (state.phase === 'gameover') return 'Hra skončila.';
+  if (state.vote) return 'Už probíhá jiné hlasování.';
+  if (!a?.isHuman || a.autopilot) return 'Hlasování může zahájit jen hráč.';
+  if (state.votesUsed.includes(initiator)) return 'Své hlasování jsi v této hře už použil.';
+  if (!t?.isHuman || t.autopilot || target === initiator) return 'O tomto autě se hlasovat nedá.';
+  state.votesUsed.push(initiator);
+  state.vote = { initiator, target, yes: [initiator] };
+  log(state, `${a.name} navrhuje nahradit hráče ${t.name} botem.`, 'warn', initiator);
+  resolveVote(state);
+  return undefined;
+}
+
+/** Hlas v probíhajícím hlasování. Stačí jedno „ne“ a hlasování neprojde (musí souhlasit všichni). */
+export function castVote(state: GameState, voter: number, yes: boolean): string | undefined {
+  const v = state.vote;
+  if (!v) return 'Žádné hlasování neprobíhá.';
+  if (!voters(state, v.target).includes(voter)) return 'V tomto hlasování nehlasuješ.';
+  if (!yes) {
+    state.vote = undefined;
+    log(state, `Hlasování neprošlo: ${state.cars[voter].name} je proti.`, 'info', voter);
+    return undefined;
+  }
+  if (!v.yes.includes(voter)) v.yes.push(voter);
+  resolveVote(state);
+  return undefined;
+}
+
+function resolveVote(state: GameState) {
+  const v = state.vote;
+  if (!v) return;
+  if (voters(state, v.target).every((id) => v.yes.includes(id))) {
+    state.vote = undefined;
+    log(state, `Hlasování prošlo jednomyslně.`, 'warn', v.target);
+    setAutopilot(state, v.target, true);
+  }
 }
 
 /** Speciální karty auta (pro přenos do dalšího závodu šampionátu; bez sponzorských). */

@@ -49,7 +49,7 @@ function combos<T>(a: T[], k: number): T[][] {
 }
 
 /** Naplánuje převod a karty (krok 1–2). */
-export function aiPlan(state: GameState, car: Car): { gear: Gear; cardIds: number[] } {
+export function botPlan(state: GameState, car: Car): { gear: Gear; cardIds: number[] } {
   const p = car.player!;
   const st = STYLES[car.personality ?? 'tactician'];
   const noise = state.settings.botBonus < 0 ? 2.5 : 0;
@@ -93,7 +93,7 @@ function costIf(state: GameState, car: Car, extra: number, speed: number) {
 }
 
 /** Rozhodnutí po pohybu (krok React a Slipstream). */
-export function aiReact(state: GameState, car: Car) {
+export function botReact(state: GameState, car: Car) {
   const st = STYLES[car.personality ?? 'tactician'];
   const t = state.turn!;
   const p = car.player!;
@@ -127,7 +127,7 @@ export function aiReact(state: GameState, car: Car) {
 }
 
 /** Odhoď slabé karty (krok 8). */
-export function aiDiscard(state: GameState, car: Car): number[] {
+export function botDiscard(state: GameState, car: Car): number[] {
   const p = car.player!;
   const limit = car.personality === 'aggressive' ? 2 : 1;
   return p.hand
@@ -137,6 +137,6 @@ export function aiDiscard(state: GameState, car: Car): number[] {
 }
 
 /** Výběr karty v Garáži: nejsilnější z nabídky. */
-export function aiDraftPick(offer: Card[]): Card {
+export function botDraftPick(offer: Card[]): Card {
   return [...offer].sort((a, b) => cardPower(b) - cardPower(a))[0];
 }

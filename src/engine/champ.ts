@@ -1,7 +1,7 @@
 // Šampionát: 4 závody na náhodných tratích, body za umístění, rostoucí balíček speciálních karet
 // a náhodná událost pro každý závod. Stav je čistý JSON (ukládá se vedle rozehraného závodu).
 
-import { aiDraftPick } from './ai';
+import { botDraftPick } from './bot';
 import { CHAMP_POINTS, CHAMP_RACES, EVENT_TYPES, LONG_TRACKS, TRACKS } from './data';
 import { carSpecials, cardPower, createGame, makeOffer } from './engine';
 import { shuffle } from './rng';
@@ -103,7 +103,7 @@ export function champPick(ch: Champ, cardId: number | null, replaceId?: number) 
   for (const c of ch.cars) {
     if (!c.personality) continue;
     const list = (ch.specials[c.id] ??= []);
-    const pick = aiDraftPick(makeOffer(ch));
+    const pick = botDraftPick(makeOffer(ch));
     if (list.length >= MAX_SPECIALS) {
       list.sort((a, b) => cardPower(a) - cardPower(b));
       if (cardPower(pick) > cardPower(list[0])) list[0] = pick;

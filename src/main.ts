@@ -177,7 +177,7 @@ function renderSetup() {
   state = null;
   view = null;
   const saved = load<GameState>(SAVE_KEY);
-  const canResume = saved && saved.version === 3 && saved.phase !== 'gameover';
+  const canResume = saved && saved.version === 4 && saved.phase !== 'gameover';
   const champActive = champ && champ.stage !== 'done';
   const list = prefs.length === 'long' ? LONG_TRACKS : TRACKS;
   const sel = getTrack(prefs.trackId, prefs.length);
@@ -349,8 +349,9 @@ function bindCarousel() {
 
 function renderDraft() {
   const s = state!;
-  const d = s.draft!;
-  const p = humanCar(s).player!;
+  const me = humanCar(s);
+  const d = s.drafts[me.id];
+  const p = me.player!;
   const picked = p.deck.filter((c) => c.kind === 'special');
   app.innerHTML = `
     <div class="draft picker">
@@ -883,7 +884,7 @@ function findCard(id: number): Card | undefined {
   const s = state;
   if (!s) return undefined;
   const p = humanCar(s).player!;
-  return [...p.hand, ...p.deck, ...p.play, ...p.discard, ...(s.draft?.offer ?? [])].find((c) => c.id === id);
+  return [...p.hand, ...p.deck, ...p.play, ...p.discard, ...(s.drafts[humanCar(s).id]?.offer ?? [])].find((c) => c.id === id);
 }
 
 app.addEventListener('click', (ev) => {
@@ -991,7 +992,7 @@ app.addEventListener('click', (ev) => {
     }
     case 'draftpick': {
       if (!state) return;
-      pickDraft(state, Number(v));
+      pickDraft(state, humanCar(state).id, Number(v));
       ui.draftSel = null;
       save();
       return state.phase === 'draft' ? renderDraft() : mountGame();
