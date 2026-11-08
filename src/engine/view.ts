@@ -25,6 +25,7 @@ export function viewFor(state: GameState, carId: number | null): GameState {
   }
   v.drafts = carId !== null && v.drafts[carId] ? { [carId]: v.drafts[carId] } : {};
   v.rng = 0;
+  v.settings = { ...v.settings, seed: 0 };
   v.legendsDeck = v.legendsDeck.map(() => -1);
   return v;
 }

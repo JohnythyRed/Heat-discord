@@ -327,7 +327,7 @@ export class Room {
         connected[id] = !!sl && sl.conns.size > 0;
         avatars[id] = sl?.avatar;
       }
-      const base = { t: 'game' as const, deadline: this.deadline, waiting, connected, avatars };
+      const base = { t: 'game' as const, deadline: this.deadline, waiting, connected, avatars, hostId: this.hostId };
       for (const sl of this.slots.values()) {
         const carId = this.carOf.get(sl.id) ?? null;
         const msg: GameMsg = { ...base, view: viewFor(g, carId), carId };

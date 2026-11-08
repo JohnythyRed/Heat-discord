@@ -56,6 +56,8 @@ export interface GameMsg {
   connected: Record<number, boolean>;
   /** Discord avatary podle id auta. */
   avatars: Record<number, string | undefined>;
+  /** Hostitel místnosti (ID hráče). */
+  hostId: string | null;
 }
 
 export type ServerMsg =

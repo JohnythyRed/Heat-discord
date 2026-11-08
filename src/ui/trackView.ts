@@ -127,7 +127,8 @@ export class TrackView {
   // ---------- Statická scéna ----------
 
   setTrack(state: GameState) {
-    const key = `${state.track.id}:${state.settings.seed}`;
+    // Klíč hry bez seedu (klient ho v online hře nedostane): trať, úseky a auta.
+    const key = `${state.track.id}:${state.sectors.join()}:${state.cars.map((c) => c.color).join()}`;
     if (this.key === key && this.geo) return;
     this.key = key;
     this.sprites.clear();

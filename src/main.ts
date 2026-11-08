@@ -54,6 +54,8 @@ import {
 } from './engine/engine';
 import type { BotType, Card, CarColor, GameState, Gear, RaceLength, Settings, Track } from './engine/types';
 import { bigCardHtml, cardDetail, cardHtml } from './ui/cards';
+import { Net } from './net/client';
+import { type ClientMsg, type LobbySettings, type ServerMsg } from './net/protocol';
 import { buildGeometry } from './ui/geometry';
 import { icon, installIcons } from './ui/icons';
 import { CAR_FILL, carSvg, TrackView } from './ui/trackView';
@@ -67,6 +69,10 @@ let state: GameState | null = null;
 let view: TrackView | null = null;
 let timer = 0;
 let champ: Champ | null = load<Champ>(CHAMP_KEY);
+/** Online hra (Discord / server). null = lokální hra jednoho hráče. */
+let net: Net | null = null;
+let lobbyMsg: Extract<ServerMsg, { t: 'lobby' }> | null = null;
+let netStatus: 'connecting' | 'online' | 'offline' = 'connecting';
 if (champ?.version !== 1) champ = null;
 
 type Overlay = null | 'log' | 'menu' | 'help' | 'info';
@@ -142,6 +148,42 @@ function store(key: string, value: unknown) {
   } catch {
     /* privátní režim apod. – hra jede i bez ukládání */
   }
+}
+
+/**
+ * Auto, za které hraje tento klient. Online je to auto přidělené serverem; divák dostane
+ * jako náhradu první lidské auto (karty stejně nevidí).
+ */
+function meCar(s: GameState) {
+  if (!net) return humanCar(s);
+  const id = net.game?.carId;
+  return id !== null && id !== undefined ? s.cars[id] : s.cars.find((c) => c.isHuman) ?? s.cars[0];
+}
+
+function spectating(): boolean {
+  return !!net && (net.game?.carId ?? null) === null;
+}
+
+/** Jméno auta pro tohoto hráče (vlastní auto = „Ty“). */
+function carLabel(s: GameState, id: number): string {
+  const c = s.cars[id];
+  if (c.isHuman && (!net || net.game?.carId === id)) return 'Ty';
+  return c.isHuman ? c.name : COLOR_NAMES[c.color];
+}
+
+/** Pošle akci na server, nebo ji lokálně provede v enginu. */
+function act(msg: ClientMsg, local: () => string | undefined) {
+  if (net) {
+    // Do odpovědi serveru panel zamkneme, ať dvojí ťuknutí nepošle tah dvakrát.
+    net.send(msg);
+    document.getElementById('panel')?.classList.add('sending');
+    return;
+  }
+  const err = local();
+  if (err) ui.error = err;
+  save();
+  render();
+  pump();
 }
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
@@ -349,7 +391,7 @@ function bindCarousel() {
 
 function renderDraft() {
   const s = state!;
-  const me = humanCar(s);
+  const me = meCar(s);
   const d = s.drafts[me.id];
   const p = me.player!;
   const picked = p.deck.filter((c) => c.kind === 'special');
@@ -411,8 +453,8 @@ function save() {
 /** Posouvá vyhodnocení kola po jednom autě s pauzou na animaci. */
 function pump() {
   clearTimeout(timer);
-  if (!state || state.phase !== 'resolve' || state.pending) return;
-  if (humanCar(state).retired) {
+  if (net || !state || state.phase !== 'resolve' || state.pending) return;
+  if (meCar(state).retired) {
     // Hráč dojel – zbytek závodu dojede bez animací.
     let guard = 0;
     while (state.phase === 'resolve' && !state.pending && guard++ < 10000) advance(state);
@@ -431,7 +473,7 @@ function pump() {
 function render() {
   if (!state || !view) return;
   const s = state;
-  const me = humanCar(s);
+  const me = meCar(s);
   const p = me.player!;
   if (ui.round !== s.round) {
     ui.round = s.round;
@@ -447,14 +489,21 @@ function render() {
     <div class="tb-item"><small>Tah</small><b>${s.round}</b></div>
     <div class="tb-item"><small>Kolo</small><b>${me.retired ? s.track.laps : lap}<i>/${s.track.laps}</i></b></div>
     <div class="tb-item"><small>Pořadí</small><b>${placeOf(s, me.id)}<i>/${s.cars.length}</i></b></div>
-    <div class="tb-item"><small>Do cíle</small><b>${Math.max(0, finishPos(s) - me.pos)}</b></div>`;
+    <div class="tb-item"><small>Do cíle</small><b>${Math.max(0, finishPos(s) - me.pos)}</b></div>
+    ${net ? `<div class="tb-item timer ${myTurn() ? 'mine' : ''}" id="timer"><small>${myTurn() ? 'Tvůj čas' : 'Čas'}</small><b>${timerText()}</b></div>` : ''}`;
 
   // Pořadí
   const order = [...s.results.map((id) => s.cars[id]), ...raceOrder(s)];
   document.getElementById('standings')!.innerHTML = order
-    .map((c, i) => `<span class="chip ${c.isHuman ? 'me' : ''} ${c.retired ? 'fin' : ''} ${s.turn?.carId === c.id || (s.phase === 'resolve' && !s.turn && s.turnOrder[s.turnIdx] === c.id) ? 'active' : ''}">
-      <b>${i + 1}</b><i style="--c:${CAR_FILL[c.color]}"></i>${c.isHuman ? 'Ty' : COLOR_NAMES[c.color]}${c.retired ? icon('flag') : ''}</span>`)
+    .map((c, i) => {
+      const g = net?.game;
+      const off = g && c.isHuman && g.connected[c.id] === false;
+      const avatar = g?.avatars[c.id];
+      return `<span class="chip ${c.id === me.id && !spectating() ? 'me' : ''} ${c.retired ? 'fin' : ''} ${off ? 'off' : ''} ${s.turn?.carId === c.id || (s.phase === 'resolve' && !s.turn && s.turnOrder[s.turnIdx] === c.id) ? 'active' : ''}">
+      <b>${i + 1}</b>${avatar ? `<img src="${esc(avatar)}" alt="" style="--c:${CAR_FILL[c.color]}">` : `<i style="--c:${CAR_FILL[c.color]}"></i>`}${esc(carLabel(s, c.id))}${c.autopilot ? '<em>bot</em>' : ''}${g?.waiting.includes(c.id) ? icon('play', 'ic wait') : ''}${c.retired ? icon('flag') : ''}</span>`;
+    })
     .join('');
+  renderVoteBar();
 
   // HUD: příští zatáčka + úsek, kde stojím
   const hud = document.getElementById('hud')!;
@@ -503,7 +552,7 @@ function renderPin() {
     box.innerHTML = '';
     return;
   }
-  const me = humanCar(s);
+  const me = meCar(s);
   const L = s.track.length;
   const mySpace = ((me.pos % L) + L) % L;
   const ahead = (((ui.pin - mySpace) % L) + L) % L;
@@ -540,29 +589,63 @@ function cornersHtml(from: number, to: number, speed: number, heat: number, labe
   return `<div class="corners">${label}${parts.join('')}${ev.spin ? `<span class="cz spin">SMYK!</span>` : ''}</div>`;
 }
 
+function waitingNames(s: GameState): string {
+  const ids = (net?.game?.waiting ?? []).filter((id) => id !== net?.game?.carId);
+  return ids.map((id) => esc(carLabel(s, id))).join(', ');
+}
+
 function renderPanel() {
   const s = state!;
-  const me = humanCar(s);
+  const me = meCar(s);
   const p = me.player!;
   const panel = document.getElementById('panel')!;
+  panel.classList.remove('sending');
   view!.setPlan(null);
+
+  if (net && s.phase !== 'gameover') {
+    // Online: divák, čekání v Garáži, nebo už odehraný plán – čekáme na ostatní.
+    const waitHtml = (title: string) =>
+      `<div class="sheet-title wait">${title}</div>${waitingNames(s) ? `<div class="hint">Čeká se na: ${waitingNames(s)}</div>` : ''}${spectating() ? '' : handHtml(p.hand, 'view')}`;
+    if (spectating()) {
+      panel.innerHTML = waitHtml(`${icon('target')} Sleduješ závod jako divák`);
+      return;
+    }
+    if (s.phase === 'draft') {
+      panel.innerHTML = waitHtml('Ostatní ještě vybírají karty v Garáži…');
+      return;
+    }
+    if (s.phase === 'plan' && p.plan) {
+      panel.innerHTML = waitHtml(`${icon('flag')} Tah naplánovaný, čeká se na ostatní…`);
+      return;
+    }
+    if (me.autopilot) {
+      panel.innerHTML = waitHtml(`${icon('info')} Tvoje auto teď řídí bot. Až budeš zpátky, převezmeš ho.`);
+      return;
+    }
+  }
 
   if (s.phase === 'gameover') {
     const podium = s.results.slice(0, 3);
     panel.innerHTML = `
       <div class="results">
-        <h2>${placeOf(s, me.id) === 1 ? 'Vítězství!' : `Dojel jsi ${placeOf(s, me.id)}.`}</h2>
+        <h2>${spectating() ? 'Výsledky' : placeOf(s, me.id) === 1 ? 'Vítězství!' : `Dojel jsi ${placeOf(s, me.id)}.`}</h2>
         <div class="podium">${[1, 0, 2].map((k) => {
           const id = podium[k];
           if (id === undefined) return '<div></div>';
           const c = s.cars[id];
-          return `<div class="step s${k + 1} ${c.isHuman ? 'me' : ''}"><svg viewBox="-0.55 -0.35 1.1 0.7">${carSvg(c.color, c.isHuman)}</svg><b>${k + 1}</b><span>${c.isHuman ? 'Ty' : COLOR_NAMES[c.color]}</span></div>`;
+          return `<div class="step s${k + 1} ${c.id === me.id ? 'me' : ''}"><svg viewBox="-0.55 -0.35 1.1 0.7">${carSvg(c.color, c.isHuman)}</svg><b>${k + 1}</b><span>${esc(carLabel(s, c.id))}</span></div>`;
         }).join('')}</div>
         <ol start="4">${s.results.slice(3).map((id) => {
           const c = s.cars[id];
-          return `<li class="${c.isHuman ? 'me' : ''}"><i style="--c:${CAR_FILL[c.color]}"></i>${esc(c.name)}</li>`;
+          return `<li class="${c.id === me.id ? 'me' : ''}"><i style="--c:${CAR_FILL[c.color]}"></i>${esc(c.isHuman ? carLabel(s, c.id) : c.name)}</li>`;
         }).join('')}</ol>
-        ${champ ? `<button class="primary big" data-action="champnext">Výsledky šampionátu ${icon('play')}</button>` : '<button class="primary big" data-action="newgame">Nový závod</button>'}
+        ${net
+          ? net.game?.hostId === net.you
+            ? `<button class="primary big" data-action="tolobby">Zpět do lobby</button>`
+            : '<p class="hint">Hostitel vrátí všechny do lobby.</p>'
+          : champ
+            ? `<button class="primary big" data-action="champnext">Výsledky šampionátu ${icon('play')}</button>`
+            : '<button class="primary big" data-action="newgame">Nový závod</button>'}
       </div>`;
     return;
   }
@@ -610,7 +693,7 @@ function renderPanel() {
     return;
   }
 
-  if (s.pending?.type === 'react' && s.turn) {
+  if (s.pending?.type === 'react' && s.turn && s.pending.carId === me.id) {
     const t = s.turn;
     const heat = p.engine.length;
     const slip = canSlipstream(s);
@@ -644,7 +727,7 @@ function renderPanel() {
   }
   ui.speedShown = -1;
 
-  if (s.pending?.type === 'discard') {
+  if (s.pending?.type === 'discard' && s.pending.carId === me.id) {
     const n = ui.discardSel.length;
     panel.innerHTML = `
       <div class="sheet-title"><span>Odhoď, co nechceš</span><small>nepovinné · Stress a Heat nejdou</small></div>
@@ -657,7 +740,7 @@ function renderPanel() {
   const activeId = s.turn ? s.turn.carId : s.turnOrder[s.turnIdx];
   const active = activeId !== undefined ? s.cars[activeId] : undefined;
   panel.innerHTML = `
-    <div class="sheet-title wait">${active && !active.isHuman ? `<i class="dot" style="--c:${CAR_FILL[active.color]}"></i> Jede ${esc(active.name)}…` : 'Vyhodnocuji…'}</div>
+    <div class="sheet-title wait">${active && active.id !== me.id ? `<i class="dot" style="--c:${CAR_FILL[active.color]}"></i> ${active.isHuman && net?.game?.waiting.includes(active.id) ? `Hraje ${esc(active.name)}…` : `Jede ${esc(active.isHuman ? active.name : active.name)}…`}` : 'Vyhodnocuji…'}</div>
     ${handHtml(p.hand, 'view')}
     <button class="secondary go" data-action="fast">${icon('ff')} ${prefs.fast ? 'Normální rychlost' : 'Zrychlit'}</button>`;
 }
@@ -750,6 +833,237 @@ function renderChamp() {
   bindCarousel();
 }
 
+// ---------- Online: lobby, odpočet, hlasování ----------
+
+function myTurn(): boolean {
+  const g = net?.game;
+  return !!g && g.carId !== null && g.waiting.includes(g.carId);
+}
+
+function timerText(): string {
+  const d = net?.game?.deadline;
+  if (!d) return '–';
+  const sec = Math.max(0, Math.ceil((d - Date.now()) / 1000));
+  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+}
+
+// Odpočet se překresluje každou sekundu jen v liště, ne celá obrazovka.
+setInterval(() => {
+  const el = document.querySelector('#timer b');
+  if (!el || !net?.game) return;
+  el.textContent = timerText();
+  const d = net.game.deadline;
+  document.getElementById('timer')?.classList.toggle('urgent', !!d && d - Date.now() < 30_000 && myTurn());
+}, 1000);
+
+function voteMenuHtml(s: GameState): string {
+  const myId = net!.game!.carId!;
+  const used = s.votesUsed.includes(myId);
+  const targets = s.cars.filter((c) => c.isHuman && c.id !== myId && !c.autopilot);
+  if (!targets.length) return '';
+  return `<h4>Nahradit hráče botem</h4>
+    <p class="note">Když někomu spadl internet, můžete ho nahradit botem. Musí souhlasit všichni ostatní hráči. ${used ? '<b>Své hlasování jsi už v této hře použil.</b>' : 'Hlasování můžeš zahájit jednou za hru.'}</p>
+    <div class="vote-targets">${targets
+      .map((c) => {
+        const off = net!.game!.connected[c.id] === false;
+        return `<button class="secondary" data-action="votestart" data-v="${c.id}" ${used || s.vote ? 'disabled' : ''}><i class="dot" style="--c:${CAR_FILL[c.color]}"></i>${esc(c.name)}${off ? ' <small>(odpojený)</small>' : ''}</button>`;
+      })
+      .join('')}</div>`;
+}
+
+function renderVoteBar() {
+  const s = state;
+  let bar = document.getElementById('votebar');
+  if (!s || !net?.game || !s.vote) {
+    bar?.remove();
+    return;
+  }
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'votebar';
+    document.querySelector('.game')?.appendChild(bar);
+  }
+  const v = s.vote;
+  const myId = net.game.carId;
+  const target = s.cars[v.target];
+  const voters = s.cars.filter((c) => c.isHuman && !c.autopilot && c.id !== v.target);
+  const canVote = myId !== null && voters.some((c) => c.id === myId) && !v.yes.includes(myId);
+  bar.className = 'votebar';
+  bar.innerHTML = `<div><b>${esc(s.cars[v.initiator].name)}</b> navrhuje nahradit hráče <b>${myId === v.target ? 'tebe' : esc(target.name)}</b> botem.
+      <small>Souhlasí ${v.yes.length} z ${voters.length}</small></div>
+    ${canVote ? `<div class="vote-btns"><button class="secondary" data-action="vote" data-v="no">Nesouhlasím</button><button class="primary" data-action="vote" data-v="yes">Souhlasím</button></div>` : ''}`;
+}
+
+function lobbySetting(k: string, v: string): Partial<LobbySettings> {
+  const cur = lobbyMsg?.settings;
+  switch (k) {
+    case 'bots':
+      return { bots: Math.max(0, (cur?.bots ?? 0) + Number(v)) };
+    case 'botBonus':
+      return { botBonus: Number(v) };
+    case 'weather':
+    case 'garage':
+      return { [k]: !cur?.[k] };
+    default:
+      return { [k]: v };
+  }
+}
+
+function renderLobby() {
+  const m = lobbyMsg!;
+  clearTimeout(timer);
+  view = null;
+  state = null;
+  const meP = m.players.find((p) => p.id === net!.you);
+  const host = !!meP?.isHost;
+  const st = m.settings;
+  const list = st.length === 'long' ? LONG_TRACKS : TRACKS;
+  const humans = m.players.length;
+  const maxBots = Math.max(0, 12 - humans);
+  const taken = new Set(m.players.filter((p) => p !== meP).map((p) => p.color));
+  const dis = host ? '' : 'disabled';
+  const track = getTrack(st.trackId, st.length);
+  app.innerHTML = `
+    <div class="setup lobby">
+      <header class="lobby-head">
+        <div class="logo"><span class="heat">HEAT</span><span class="sub">lobby · ${humans} ${plural(humans, 'hráč', 'hráči', 'hráčů')}</span></div>
+        ${netStatus !== 'online' ? `<span class="netstate">${netStatus === 'connecting' ? 'Připojuji…' : 'Spojení ztraceno, zkouším znovu…'}</span>` : ''}
+      </header>
+      <section>
+        <h2>Hráči <small>${humans}/9 · min. ${m.minPlayers}</small></h2>
+        <ul class="lobby-players">${m.players
+          .map(
+            (p) => `<li class="${p.connected ? '' : 'off'} ${p.id === net!.you ? 'me' : ''}">
+            ${p.avatar ? `<img src="${esc(p.avatar)}" alt="">` : `<span class="avatar" style="--c:${CAR_FILL[p.color]}">${esc(p.name[0] ?? '?')}</span>`}
+            <i class="dot" style="--c:${CAR_FILL[p.color]}"></i>
+            <span class="pname">${esc(p.name)}${p.isHost ? ' <em>hostitel</em>' : ''}</span>
+            <span class="pstate ${p.ready || p.isHost ? 'ok' : ''}">${p.isHost ? 'spouští' : p.ready ? 'připraven' : 'čeká'}</span>
+          </li>`,
+          )
+          .join('')}</ul>
+      </section>
+      ${meP ? `<section>
+        <h2>Tvoje auto</h2>
+        <div class="cars many">${COLORS.map((c) => `<button class="carpick ${meP.color === c ? 'on' : ''}" data-action="lcolor" data-v="${c}" ${taken.has(c) ? 'disabled' : ''} aria-label="${COLOR_NAMES[c]}"><svg viewBox="-0.55 -0.35 1.1 0.7">${carSvg(c)}</svg></button>`).join('')}</div>
+      </section>` : '<p class="note">Sleduješ jako divák (lobby je plné nebo už běží závod).</p>'}
+      <section>
+        <h2>Závod ${host ? '' : '<small>nastavuje hostitel</small>'}</h2>
+        <div class="seg two">
+          <button class="${st.length === 'short' ? 'on' : ''}" data-action="lset" data-k="length" data-v="short" ${dis}>Krátký<small>≈ 16–25 tahů</small></button>
+          <button class="${st.length === 'long' ? 'on' : ''}" data-action="lset" data-k="length" data-v="long" ${dis}>Dlouhý<small>≈ 28–36 tahů</small></button>
+        </div>
+        <div class="tracks" id="tracks">
+          ${list.map((t) => `<button class="trackcard ${st.trackId === t.id ? 'on' : ''}" data-action="lset" data-k="trackId" data-v="${t.id}" ${dis}>${trackThumb(t)}<b>${esc(t.name)}</b><span class="meta">${t.corners.length} zatáček · ${t.length} polí</span></button>`).join('')}
+        </div>
+      </section>
+      <section class="row2">
+        <div>
+          <h2>Boti <small>max. ${maxBots}</small></h2>
+          <div class="stepper">
+            <button data-action="lset" data-k="bots" data-v="-1" ${dis} aria-label="Méně botů">−</button>
+            <b>${Math.min(st.bots, maxBots)}</b>
+            <button data-action="lset" data-k="bots" data-v="1" ${host && st.bots < maxBots ? '' : 'disabled'} aria-label="Více botů">+</button>
+          </div>
+        </div>
+        <div>
+          <h2>Druh botů</h2>
+          <div class="seg three">${(['legends', 'pilots', 'mix'] as const).map((b) => `<button class="${st.botType === b ? 'on' : ''}" data-action="lset" data-k="botType" data-v="${b}" ${dis}>${{ legends: 'Legendy', pilots: 'Piloti', mix: 'Mix' }[b]}</button>`).join('')}</div>
+        </div>
+      </section>
+      <section>
+        <h2>Obtížnost botů</h2>
+        <div class="seg">${DIFFICULTIES.map((d) => `<button class="${st.botBonus === d.bonus ? 'on' : ''}" data-action="lset" data-k="botBonus" data-v="${d.bonus}" ${dis}>${d.label}</button>`).join('')}</div>
+      </section>
+      <section class="row2">
+        <div><h2>Garáž</h2><button class="toggle ${st.garage ? 'on' : ''}" data-action="lset" data-k="garage" ${dis}><span class="knob"></span><span>${st.garage ? 'Speciální karty' : 'Základní hra'}</span></button></div>
+        <div><h2>Počasí</h2><button class="toggle ${st.weather ? 'on' : ''}" data-action="lset" data-k="weather" ${dis}><span class="knob"></span><span>${st.weather ? 'Náhodné' : 'Vypnuto'}</span></button></div>
+      </section>
+      <div class="setup-foot">
+        <span class="lobby-sum">${esc(track.name)} · ${humans + Math.min(st.bots, maxBots)} aut</span>
+        ${host
+          ? `<button class="primary big" data-action="lstart" ${m.canStart ? '' : 'disabled'}>${m.canStart ? 'Na start!' : humans < m.minPlayers ? `Čeká se na hráče (min. ${m.minPlayers})` : 'Čeká se na připravené'}</button>`
+          : meP
+            ? `<button class="${meP.ready ? 'secondary' : 'primary'} big" data-action="lready" data-v="${meP.ready ? '0' : '1'}">${meP.ready ? 'Nejsem připraven' : 'Jsem připraven'}</button>`
+            : ''}
+      </div>
+    </div>
+    <div id="overlay"></div>`;
+  // Vybranou trať posuň do středu pásu, ale stránku nech nahoře.
+  const strip = document.getElementById('tracks');
+  const on = strip?.querySelector<HTMLElement>('.trackcard.on');
+  if (strip && on) strip.scrollLeft = on.offsetLeft - (strip.clientWidth - on.offsetWidth) / 2;
+}
+
+/** Krátká hláška, která sama zmizí a neblokuje ovládání. */
+function toast(text: string) {
+  let el = document.getElementById('toast');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'toast';
+    el.setAttribute('role', 'status');
+    document.body.appendChild(el);
+  }
+  el.textContent = text;
+  el.classList.add('show');
+  clearTimeout(Number(el.dataset.t));
+  el.dataset.t = String(window.setTimeout(() => el!.classList.remove('show'), 3000));
+}
+
+let draftKey = '';
+let gameKey = '';
+
+function onServerMessage(msg: ServerMsg) {
+  switch (msg.t) {
+    case 'lobby':
+      lobbyMsg = msg;
+      gameKey = draftKey = '';
+      return renderLobby();
+    case 'error':
+      toast(msg.message);
+      return;
+    case 'game': {
+      const prevRound = state?.round;
+      state = msg.view;
+      const s = state;
+      const me = msg.carId !== null ? s.cars[msg.carId] : null;
+      // Výběr v Garáži (překreslí se jen při změně nabídky, ať neskáče karusel).
+      const d = me ? s.drafts[me.id] : undefined;
+      if (s.phase === 'draft' && d) {
+        const key = `${d.pick}:${d.offer.map((c) => c.id).join()}`;
+        if (key !== draftKey) {
+          draftKey = key;
+          gameKey = '';
+          renderDraft();
+        }
+        return;
+      }
+      draftKey = '';
+      const key = `${s.track.id}:${s.sectors.join()}:${s.cars.length}`;
+      if (key !== gameKey || !view) {
+        gameKey = key;
+        mountGame();
+        return;
+      }
+      if (prevRound !== s.round) ui.round = -1;
+      render();
+      return;
+    }
+  }
+}
+
+/** Online hra: připojení ke hře na serveru. */
+function startOnline(room: string, auth: ConstructorParameters<typeof Net>[1]) {
+  net = new Net(room, auth, {
+    onMessage: onServerMessage,
+    onStatus: (st) => {
+      netStatus = st;
+      if (lobbyMsg && !state) renderLobby();
+    },
+  });
+  app.innerHTML = '<div class="setup"><p class="note">Připojuji se ke hře…</p></div><div id="overlay"></div>';
+  net.connect();
+}
+
 // ---------- Overlaye ----------
 
 function showInfo(html: string) {
@@ -814,13 +1128,14 @@ function renderOverlay() {
       ${champ ? `<div class="champ-banner">${champBanner()}</div>` : ''}
       ${s.weather ? `<h4>Počasí</h4><ul class="sectors"><li style="--sc:#ce93d8">${icon(WEATHER_INFO[s.weather].icon)}<div><b>${WEATHER_INFO[s.weather].name}</b><span>Start: ${WEATHER_INFO[s.weather].start}. ${WEATHER_INFO[s.weather].sectorDesc}</span></div><span></span></li></ul>` : ''}
       ${s.event ? `<h4>Událost</h4><ul class="sectors"><li style="--sc:#ffb020">${icon('flag')}<div><b>${EVENT_INFO[s.event].name}</b><span>${EVENT_INFO[s.event].desc}</span></div><span></span></li></ul>` : ''}
+      ${net && !spectating() && s.phase !== 'gameover' ? voteMenuHtml(s) : ''}
       <h4>Úseky v tomto závodě</h4>
       <ul class="sectors">${s.sectors.map((t, i) => `<li style="--sc:${SECTOR_INFO[t].color}">${icon(sectorIcon(t))}<div><b>${i + 1}. ${t === 'weather' ? `Počasí (${WEATHER_INFO[s.weather!].name})` : SECTOR_INFO[t].name}</b><span>${sectorDesc(t)}</span></div><span class="sign">${effectiveLimit(s, i)}</span></li>`).join('')}</ul>
       <div class="menu-btns">
         <button class="secondary" data-action="help">${icon('info')} Jak se hraje</button>
         <button class="secondary" data-action="fast">${icon('ff')} ${prefs.fast ? 'Animace: normální' : 'Animace: rychlé'}</button>
         <button class="secondary" data-action="layoutcycle">${icon('fit')} Displej: ${LAYOUT_NAMES[prefs.layout]}</button>
-        <button class="secondary danger" data-action="quit">${ui.confirmQuit ? 'Opravdu ukončit? Ťukni znovu' : champ ? 'Ukončit šampionát' : 'Ukončit závod'}</button>
+        ${net ? '' : `<button class="secondary danger" data-action="quit">${ui.confirmQuit ? 'Opravdu ukončit? Ťukni znovu' : champ ? 'Ukončit šampionát' : 'Ukončit závod'}</button>`}
       </div>`, 'menu');
   } else if (ui.overlay === 'help') {
     o.innerHTML = shell(helpHtml(), 'help');
@@ -883,8 +1198,8 @@ app.addEventListener('contextmenu', (ev) => {
 function findCard(id: number): Card | undefined {
   const s = state;
   if (!s) return undefined;
-  const p = humanCar(s).player!;
-  return [...p.hand, ...p.deck, ...p.play, ...p.discard, ...(s.drafts[humanCar(s).id]?.offer ?? [])].find((c) => c.id === id);
+  const p = meCar(s).player!;
+  return [...p.hand, ...p.deck, ...p.play, ...p.discard, ...(s.drafts[meCar(s).id]?.offer ?? [])].find((c) => c.id === id);
 }
 
 app.addEventListener('click', (ev) => {
@@ -992,7 +1307,11 @@ app.addEventListener('click', (ev) => {
     }
     case 'draftpick': {
       if (!state) return;
-      pickDraft(state, humanCar(state).id, Number(v));
+      if (net) {
+        (actEl as HTMLButtonElement).disabled = true;
+        return net.send({ t: 'draft', cardId: Number(v) });
+      }
+      pickDraft(state, meCar(state).id, Number(v));
       ui.draftSel = null;
       save();
       return state.phase === 'draft' ? renderDraft() : mountGame();
@@ -1062,31 +1381,37 @@ app.addEventListener('click', (ev) => {
     }
     case 'go': {
       const s = state!;
-      const p = humanCar(s).player!;
+      const p = meCar(s).player!;
       const ids = isClutteredForGear(p, ui.gear) ? p.hand.filter(isPlayable).map((c) => c.id) : ui.selected;
-      const err = submitPlan(s, humanCar(s).id, ui.gear, ids);
-      if (err) ui.error = err;
+      const gear = ui.gear;
       ui.selected = [];
       ui.pin = null;
       view?.follow();
-      save();
-      render();
-      return pump();
+      return act({ t: 'plan', gear, cardIds: ids }, () => submitPlan(s, meCar(s).id, gear, ids));
     }
-    case 'react': {
-      const err = react(state!, v as ReactAction);
-      if (err) ui.error = err;
-      save();
-      render();
-      return pump();
-    }
+    case 'react':
+      return act({ t: 'react', action: v as ReactAction }, () => react(state!, v as ReactAction));
     case 'discard': {
-      discardCards(state!, ui.discardSel);
+      const ids = ui.discardSel;
       ui.discardSel = [];
-      save();
-      render();
-      return pump();
+      return act({ t: 'discard', cardIds: ids }, () => discardCards(state!, ids));
     }
+    case 'votestart':
+      ui.overlay = null;
+      renderOverlay();
+      return net?.send({ t: 'voteStart', target: Number(v) });
+    case 'vote':
+      return net?.send({ t: 'vote', yes: v === 'yes' });
+    case 'tolobby':
+      return net?.send({ t: 'toLobby' });
+    case 'lcolor':
+      return net?.send({ t: 'color', color: v as CarColor });
+    case 'lready':
+      return net?.send({ t: 'ready', ready: v === '1' });
+    case 'lset':
+      return net?.send({ t: 'settings', settings: lobbySetting(actEl.dataset.k!, v) });
+    case 'lstart':
+      return net?.send({ t: 'start' });
   }
 });
 
@@ -1104,7 +1429,7 @@ function renderSetupKeepScroll() {
 function onCard(id: number) {
   const s = state;
   if (!s) return;
-  const p = humanCar(s).player!;
+  const p = meCar(s).player!;
   const card = p.hand.find((c) => c.id === id);
   if (!card) return;
   if (s.phase === 'plan') {
@@ -1117,7 +1442,7 @@ function onCard(id: number) {
     navigator.vibrate?.(8);
     return render();
   }
-  if (s.pending?.type === 'discard') {
+  if (s.pending?.type === 'discard' && s.pending.carId === meCar(s).id) {
     if (!isDiscardable(card)) return;
     ui.discardSel = ui.discardSel.includes(id) ? ui.discardSel.filter((x) => x !== id) : [...ui.discardSel, id];
     return render();
@@ -1149,4 +1474,15 @@ window.addEventListener('resize', () => {
 
 applyLayout();
 installIcons();
-renderSetup();
+
+// Online hra se spustí s ?room=… (vývoj bez Discordu: ?room=test&name=Alice).
+const params = new URLSearchParams(location.search);
+const room = params.get('room');
+if (room) {
+  let devId = load<string>('heat-dev-id');
+  if (!devId) {
+    devId = Math.random().toString(36).slice(2, 10);
+    store('heat-dev-id', devId);
+  }
+  startOnline(room, { dev: { id: `${devId}-${params.get('name') ?? ''}`, name: params.get('name') ?? 'Hráč' } });
+} else renderSetup();

@@ -30,6 +30,9 @@ npm run build        # sestaví hru (dist/) i server (dist-server/)
 npm run dev:server   # lokální server bez Discordu (DEV_AUTH=1) na http://localhost:8787
 ```
 
+Online hru bez Discordu vyzkoušíš ve více záložkách: `http://localhost:8787/?room=test&name=Alice`
+a `…&name=Bob`. Bez `?room=` se spustí jednohráčová verze.
+
 ## Nastavení serveru (proměnné prostředí)
 
 | Proměnná | Význam |
@@ -51,6 +54,7 @@ Podrobný postup přibude s napojením na Discord.
 
 - [x] Engine pro více hráčů, limit tahu, hlasování, skryté karty
 - [x] Server: lobby, místnosti, znovupřipojení, ukládání rozehraných her
-- [ ] Hra v prohlížeči napojená na server (lobby, jména a avatary, odpočet, hlasování)
+- [x] Hra v prohlížeči napojená na server (lobby, jména a avatary, odpočet, hlasování)
+- [ ] Rozložení na šířku pro Discord na počítači
 - [ ] Šampionát pro více hráčů
 - [ ] Napojení na Discord (Embedded App SDK) a nasazení
